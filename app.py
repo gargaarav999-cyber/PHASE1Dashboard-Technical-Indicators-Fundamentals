@@ -2,6 +2,7 @@ import streamlit as st
 import yfinance as yf
 import pandas as pd
 import plotly.graph_objects as go
+
 from ta.trend import SMAIndicator, EMAIndicator, MACD
 from ta.momentum import RSIIndicator
 from ta.volatility import BollingerBands
@@ -18,52 +19,99 @@ ticker = st.sidebar.text_input(
     "AAPL"
 ).upper()
 
+
 @st.cache_data
 def load_data(ticker):
-    return yf.download(
+    data = yf.download(
         ticker,
         period="5y",
         auto_adjust=True,
         progress=False
     )
 
+    # Fix MultiIndex issue
+    if isinstance(data.columns, pd.MultiIndex):
+        data.columns = data.columns.get_level_values(0)
+
+    return data
+
+
 data = load_data(ticker)
 
 if data.empty:
-    st.error("Ticker not found")
+    st.error("No data found.")
     st.stop()
 
-if isinstance(data["Close"], pd.DataFrame):
-    close = data["Close"].iloc[:,0]
-else:
-    close = data["Close"]
+close = data["Close"]
 
-data["SMA20"] = SMAIndicator(close,20).sma_indicator()
-data["SMA50"] = SMAIndicator(close,50).sma_indicator()
-data["SMA200"] = SMAIndicator(close,200).sma_indicator()
+# ==========================
+# Technical Indicators
+# ==========================
 
-data["EMA20"] = EMAIndicator(close,20).ema_indicator()
-data["EMA50"] = EMAIndicator(close,50).ema_indicator()
+data["SMA20"] = SMAIndicator(
+    close=close,
+    window=20
+).sma_indicator()
 
-data["RSI"] = RSIIndicator(close,14).rsi()
+data["SMA50"] = SMAIndicator(
+    close=close,
+    window=50
+).sma_indicator()
 
-bb = BollingerBands(close,20,2)
+data["SMA200"] = SMAIndicator(
+    close=close,
+    window=200
+).sma_indicator()
 
-data["BB_High"] = bb.bollinger_hband()
-data["BB_Low"] = bb.bollinger_lband()
+data["EMA20"] = EMAIndicator(
+    close=close,
+    window=20
+).ema_indicator()
+
+data["EMA50"] = EMAIndicator(
+    close=close,
+    window=50
+).ema_indicator()
+
+data["RSI"] = RSIIndicator(
+    close=close,
+    window=14
+).rsi()
 
 macd = MACD(close)
 
 data["MACD"] = macd.macd()
-data["MACD_Signal"] = macd.macd_signal()
+data["MACD_SIGNAL"] = macd.macd_signal()
+data["MACD_HIST"] = macd.macd_diff()
 
-tab1,tab2,tab3 = st.tabs([
-    "Price Chart",
-    "Technical Analysis",
-    "Fundamentals"
-])
+bb = BollingerBands(
+    close=close,
+    window=20,
+    window_dev=2
+)
+
+data["BB_UPPER"] = bb.bollinger_hband()
+data["BB_LOWER"] = bb.bollinger_lband()
+
+# ==========================
+# Tabs
+# ==========================
+
+tab1, tab2, tab3 = st.tabs(
+    [
+        "Price Chart",
+        "Technical Analysis",
+        "Fundamentals"
+    ]
+)
+
+# ==========================
+# PRICE TAB
+# ==========================
 
 with tab1:
+
+    st.subheader(f"{ticker} Price Chart")
 
     fig = go.Figure()
 
@@ -99,95 +147,128 @@ with tab1:
         )
     )
 
+    fig.update_layout(
+        height=600,
+        xaxis_title="Date",
+        yaxis_title="Price"
+    )
+
     st.plotly_chart(
         fig,
         use_container_width=True
     )
 
+# ==========================
+# TECHNICAL TAB
+# ==========================
+
 with tab2:
 
-    col1,col2 = st.columns(2)
+    st.subheader("RSI")
 
-    with col1:
+    rsi_df = pd.DataFrame({
+        "RSI": data["RSI"]
+    })
 
-        st.subheader("RSI")
+    st.line_chart(rsi_df)
 
-        st.line_chart(
-            data["RSI"]
-        )
+    current_rsi = float(
+        data["RSI"].dropna().iloc[-1]
+    )
 
-        current_rsi = data["RSI"].dropna().iloc[-1]
+    st.metric(
+        "Current RSI",
+        round(current_rsi, 2)
+    )
 
-        if current_rsi > 70:
-            st.warning("Overbought")
-        elif current_rsi < 30:
-            st.success("Oversold")
-        else:
-            st.info("Neutral")
+    if current_rsi > 70:
+        st.warning("Overbought")
+    elif current_rsi < 30:
+        st.success("Oversold")
+    else:
+        st.info("Neutral")
 
-    with col2:
+    st.divider()
 
-        st.subheader("MACD")
+    st.subheader("MACD")
 
-        st.line_chart(
-            data[["MACD","MACD_Signal"]]
-        )
+    macd_df = pd.DataFrame({
+        "MACD": data["MACD"],
+        "Signal": data["MACD_SIGNAL"]
+    })
+
+    st.line_chart(macd_df)
+
+    st.divider()
 
     st.subheader("Bollinger Bands")
 
     bb_df = pd.DataFrame({
         "Close": close,
-        "Upper": data["BB_High"],
-        "Lower": data["BB_Low"]
+        "Upper Band": data["BB_UPPER"],
+        "Lower Band": data["BB_LOWER"]
     })
 
     st.line_chart(bb_df)
 
+# ==========================
+# FUNDAMENTALS TAB
+# ==========================
+
 with tab3:
 
-    info = yf.Ticker(ticker).info
+    st.subheader("Fundamental Analysis")
 
-    fundamentals = {
-        "Market Cap":
-            info.get("marketCap"),
+    try:
 
-        "PE Ratio":
-            info.get("trailingPE"),
+        info = yf.Ticker(ticker).info
 
-        "Forward PE":
-            info.get("forwardPE"),
+        fundamentals = {
+            "Market Cap": info.get("marketCap"),
+            "Trailing PE": info.get("trailingPE"),
+            "Forward PE": info.get("forwardPE"),
+            "PEG Ratio": info.get("pegRatio"),
+            "Price To Book": info.get("priceToBook"),
+            "Dividend Yield": info.get("dividendYield"),
+            "ROE": info.get("returnOnEquity"),
+            "Revenue Growth": info.get("revenueGrowth"),
+            "Profit Margin": info.get("profitMargins"),
+            "Debt To Equity": info.get("debtToEquity")
+        }
 
-        "PEG Ratio":
-            info.get("pegRatio"),
-
-        "Price To Book":
-            info.get("priceToBook"),
-
-        "Dividend Yield":
-            info.get("dividendYield"),
-
-        "ROE":
-            info.get("returnOnEquity"),
-
-        "Revenue Growth":
-            info.get("revenueGrowth"),
-
-        "Profit Margin":
-            info.get("profitMargins"),
-
-        "Debt To Equity":
-            info.get("debtToEquity")
-    }
-
-    st.dataframe(
-        pd.DataFrame(
+        fundamentals_df = pd.DataFrame(
             fundamentals.items(),
-            columns=["Metric","Value"]
-        ),
-        use_container_width=True
-    )
+            columns=["Metric", "Value"]
+        )
+
+        st.dataframe(
+            fundamentals_df,
+            use_container_width=True
+        )
+
+    except Exception as e:
+
+        st.error(
+            f"Fundamental data unavailable: {e}"
+        )
+
+# ==========================
+# SIDEBAR
+# ==========================
+
+st.sidebar.header("Current Snapshot")
 
 st.sidebar.metric(
     "Current Price",
-    round(float(close.iloc[-1]),2)
+    round(float(close.iloc[-1]), 2)
+)
+
+st.sidebar.metric(
+    "52 Week High",
+    round(float(close.tail(252).max()), 2)
+)
+
+st.sidebar.metric(
+    "52 Week Low",
+    round(float(close.tail(252).min()), 2)
 )
